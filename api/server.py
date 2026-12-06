@@ -1,11 +1,13 @@
 import difflib
 import io
 import tempfile
+import time
 import zipfile
+from collections import defaultdict
 from pathlib import Path
 from typing import Literal
 
-from fastapi import BackgroundTasks, FastAPI, File, HTTPException, Query, UploadFile, status
+from fastapi import BackgroundTasks, FastAPI, File, HTTPException, Query, Request, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
@@ -27,6 +29,35 @@ app.add_middleware(
 )
 
 refactor_app = build_refactor_app()
+
+# --- Public Demo Guardrails ---
+MAX_ZIP_BYTES = 5 * 1024 * 1024  # 5 MB max upload
+RATE_WINDOW_SEC = 3600           # 1 hour window
+UPLOAD_LIMIT_PER_HOUR = 15
+REFACTOR_LIMIT_PER_HOUR = 5
+
+_rate_buckets: dict[str, list[float]] = defaultdict(list)
+
+
+def _get_client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def _enforce_rate_limit(request: Request, action: str, limit: int) -> None:
+    ip = _get_client_ip(request)
+    key = f"{action}:{ip}"
+    now = time.time()
+    recent = [ts for ts in _rate_buckets[key] if now - ts < RATE_WINDOW_SEC]
+    if len(recent) >= limit:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Rate limit exceeded ({limit} {action} requests per hour). Please try again later.",
+        )
+    recent.append(now)
+    _rate_buckets[key] = recent
 
 
 class RefactorRequest(BaseModel):
@@ -102,13 +133,19 @@ def root():
 
 
 @app.post("/repo/upload")
-async def upload_repo(file: UploadFile = File(...)):
+async def upload_repo(request: Request, file: UploadFile = File(...)):
+    _enforce_rate_limit(request, "upload", UPLOAD_LIMIT_PER_HOUR)
+
     if not file.filename or not file.filename.endswith(".zip"):
         raise HTTPException(status_code=400, detail="Please upload a .zip archive of a Python repo.")
 
+    raw_bytes = await file.read()
+    if len(raw_bytes) > MAX_ZIP_BYTES:
+        raise HTTPException(status_code=413, detail="ZIP archive exceeds the 5 MB limit.")
+
     extract_dir = Path(tempfile.mkdtemp(prefix="uploaded_repo_"))
     zip_path = extract_dir / "repo.zip"
-    zip_path.write_bytes(await file.read())
+    zip_path.write_bytes(raw_bytes)
 
     try:
         with zipfile.ZipFile(zip_path, "r") as zf:
@@ -169,7 +206,9 @@ def get_graph(session_id: str = Query(..., description="Session ID returned by /
 
 
 @app.post("/refactor/run", status_code=status.HTTP_202_ACCEPTED)
-def run_refactor(req: RefactorRequest, background_tasks: BackgroundTasks):
+def run_refactor(req: RefactorRequest, request: Request, background_tasks: BackgroundTasks):
+    _enforce_rate_limit(request, "refactor", REFACTOR_LIMIT_PER_HOUR)
+
     session = get_session(req.session_id)
     if not session or not Path(session["repo_dir"]).exists():
         raise HTTPException(status_code=404, detail="Session not found or workspace expired. Upload repo again.")

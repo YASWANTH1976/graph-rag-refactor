@@ -123,6 +123,66 @@ function DiffViewer({ diffText }: { diffText: string }) {
   );
 }
 
+function PlanViewer({ text }: { text: string }) {
+  const renderInline = (line: string) =>
+    line.split(/(`[^`]+`|\*\*[^*]+\*\*)/g).map((part, idx) => {
+      if (part.startsWith("**") && part.endsWith("**")) {
+        return (
+          <strong key={idx} style={{ color: "#f8fafc" }}>
+            {part.slice(2, -2)}
+          </strong>
+        );
+      }
+      if (part.startsWith("`") && part.endsWith("`")) {
+        return (
+          <code
+            key={idx}
+            style={{
+              background: "#1e293b",
+              color: "#7dd3fc",
+              padding: "1px 5px",
+              borderRadius: 4,
+              fontSize: 12,
+            }}
+          >
+            {part.slice(1, -1)}
+          </code>
+        );
+      }
+      return <span key={idx}>{part}</span>;
+    });
+
+  return (
+    <div
+      style={{
+        background: "#0f172a",
+        border: "1px solid #1e293b",
+        borderRadius: 8,
+        padding: 16,
+        fontSize: 14,
+        lineHeight: 1.65,
+        color: "#cbd5e1",
+        marginBottom: 16,
+      }}
+    >
+      {text.split("\n").map((line, i) =>
+        line.trim() === "" ? (
+          <div key={i} style={{ height: 8 }} />
+        ) : (
+          <div
+            key={i}
+            style={{
+              paddingLeft: line.trimStart().startsWith("-") ? 14 : 0,
+            }}
+          >
+            {renderInline(line)}
+          </div>
+        )
+      )}
+    </div>
+  );
+}
+
 const cardStyle: React.CSSProperties = {
   background: "#111827",
   border: "1px solid #1f2937",
@@ -559,19 +619,7 @@ export default function App() {
           )}
 
           <h3 style={{ fontSize: 16, color: "#f1f5f9" }}>Architect Plan</h3>
-          <pre
-            style={{
-              background: "#0f172a",
-              border: "1px solid #1e293b",
-              borderRadius: 8,
-              padding: 14,
-              whiteSpace: "pre-wrap",
-              fontSize: 13,
-              color: "#cbd5e1",
-            }}
-          >
-            {refactorRes.plan}
-          </pre>
+          <PlanViewer text={refactorRes.plan} />
 
           {refactorRes.error_log && (
             <>
