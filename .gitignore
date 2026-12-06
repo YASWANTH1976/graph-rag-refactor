@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+refactor_state.db
+frontend/node_modules/
+frontend/dist/
+*.zip
