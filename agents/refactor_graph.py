@@ -55,6 +55,7 @@ class RefactorState(TypedDict, total=False):
     work_dir: str
     goal: str
     target_function: str
+    caller_files: list[str]
     impacted_files: list[str]
     plan: str
     updated_files: dict[str, str]
@@ -86,6 +87,8 @@ def planner_node(state: RefactorState) -> dict:
     work_dir = Path(tempfile.mkdtemp(prefix="refactor_run_"))
     shutil.copytree(repo_root, work_dir, dirs_exist_ok=True)
 
+    caller_files = sorted({c["caller_file"] for c in callers})
+
     if repo_wide:
         impacted = sorted(
             f.relative_to(repo_root).as_posix()
@@ -94,7 +97,7 @@ def planner_node(state: RefactorState) -> dict:
         )
     else:
         impacted = sorted(
-            {c["caller_file"] for c in callers}
+            set(caller_files)
             | {
                 f.relative_to(repo_root).as_posix()
                 for f in repo_root.rglob("*.py")
@@ -117,12 +120,14 @@ def planner_node(state: RefactorState) -> dict:
         f"Graph callers: {json.dumps(callers)}\n"
         f"Impacted source files: {impacted}\n"
         "Give a concise numbered checklist of minimal, surgical changes that preserve behavior. "
-        "Do not suggest adding unit tests into production files or stubbing missing imports."
+        "Keep changes confined to the file defining the target function and preserve its signature and return type. "
+        "Do not suggest modifying caller files, adding wrapper helpers in callers, adding unit tests into production files, or stubbing missing imports."
     )
     plan = str(llm.invoke(prompt).content)
 
     return {
         "work_dir": str(work_dir),
+        "caller_files": caller_files,
         "impacted_files": impacted,
         "plan": plan,
         "complexity_before": measure_complexity(work_dir),
@@ -136,9 +141,23 @@ def coder_node(state: RefactorState) -> dict:
     llm = _get_llm()
     work_dir = Path(state["work_dir"])
     attempt = state.get("retry_count", 0) + 1
+    target_fn = (state.get("target_function") or "").strip()
+    repo_wide = target_fn in ("", "__all__", "auto")
+    error_log = (state.get("error_log") or "").strip()
     updated: dict[str, str] = {}
 
-    for rel_path in state["impacted_files"]:
+    files_to_edit = state["impacted_files"]
+    if not repo_wide and target_fn and not error_log:
+        defining_files = [
+            rel_path
+            for rel_path in state["impacted_files"]
+            if f"def {target_fn}(" in (work_dir / rel_path).read_text(encoding="utf-8-sig")
+            or f"class {target_fn}" in (work_dir / rel_path).read_text(encoding="utf-8-sig")
+        ]
+        if defining_files:
+            files_to_edit = defining_files
+
+    for rel_path in files_to_edit:
         _report_progress(state, f"[Coder] Editing {rel_path} (attempt {attempt})...")
         file_path = work_dir / rel_path
         current_code = file_path.read_text(encoding="utf-8-sig")
@@ -146,9 +165,12 @@ def coder_node(state: RefactorState) -> dict:
             "You are a Python developer executing a surgical refactoring.\n"
             f"Refactoring Goal: {state['goal']}\n"
             f"Architecture Plan:\n{state['plan']}\n"
-            f"Previous Pytest Failure Output (fix this if non-empty):\n{state.get('error_log') or 'None'}\n\n"
+            f"Previous Pytest Failure Output (fix this if non-empty):\n{error_log or 'None'}\n\n"
             "STRICT RULES:\n"
             "- Make ONLY the minimal changes needed for the refactoring goal.\n"
+            "- Only modify the target function's definition file; NEVER edit caller files or add defensive wrapper helpers in callers unless the target signature changed.\n"
+            "- Keep the target function's signature, parameters, and return type completely unchanged.\n"
+            "- Keep total cyclomatic complexity lower than or equal to the original file.\n"
             "- Preserve all existing string literals, Unicode text, imports, and unrelated functions verbatim.\n"
             "- NEVER add unit tests or test_* functions into production source files.\n"
             "- NEVER add fake sys.modules stubs or try/except import fallbacks for missing packages.\n"

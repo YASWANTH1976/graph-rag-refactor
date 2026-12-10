@@ -1,12 +1,22 @@
 # Graph-RAG Refactoring Studio
 
+## Live Demo
+
+Try the deployed application at https://graph-rag-refactor.vercel.app
+
+1. Click Try 1-Click Sample Repo to load a sample Python checkout repository into Neo4j without preparing a ZIP file.
+2. Inspect the AST dependency graph in Section 3 (click or hover over any function node to trace its callers and tests).
+3. Run the multi-agent refactor on apply_discount, inspect the before-and-after Radon complexity table and diffs, and export the patched repository.
+
+Found an issue or have a suggestion? Use the Report Bug / Request Feature button in the app header to open a pre-filled GitHub issue.
+
+## About the Project
+
 I am building this as my 4-6 month capstone project. The idea came from a simple problem: when you paste a multi-file Python project into an LLM and ask it to refactor a function, it often forgets to update the other files calling that function, or it edits unrelated code.
 
 Instead of dumping the whole repository into a prompt, this tool parses the Python codebase into a Neo4j dependency graph first. That way, the refactoring agent only looks at the target function and the exact files connected to it.
 
-Live Demo: https://graph-rag-refactor.vercel.app
-
-Note on the live link: The backend is hosted on Render's free tier, so if nobody has used it for 15 minutes, the first upload takes around 30 to 45 seconds to wake up. I also added a limit of 5 refactoring runs per hour per IP and a 5 MB upload cap so the free server stays up.
+Note on the live link: The backend is hosted on Render's free tier, so if nobody has used it for 15 minutes, the first request takes around 30 to 45 seconds to wake up. I also added a limit of 5 refactoring runs per hour per IP and a 5 MB upload cap so the free server stays up.
 
 ## How it works
 
@@ -53,3 +63,4 @@ python -m pytest tests/test_api.py -v
 I am updating this project every week and deploying the changes live. If you try it on a Python repo and run into a bug, or if there is a feature you think would actually be useful, feel free to open an Issue in this repository. I want to build the upcoming weekly updates around real feedback.
 
 - Week 1: Built the AST-to-Neo4j ingestion, per-session graph isolation, LangGraph Planner/Coder/Reviewer loop, background job polling, Radon complexity comparison, verifier fixes for missing dependencies, 5 FastAPI integration tests, IP rate limiting, and live deployment on Render and Vercel.
+- Week 2: Added the 1-Click Sample Repo loader, interactive SVG dependency graph with caller tracing, strict definition-file guardrails in the Coder agent to prevent caller complexity bloat, and an in-app bug/feature reporting link.

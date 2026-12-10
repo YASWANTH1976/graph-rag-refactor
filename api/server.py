@@ -33,7 +33,7 @@ refactor_app = build_refactor_app()
 # --- Public Demo Guardrails ---
 MAX_ZIP_BYTES = 5 * 1024 * 1024  # 5 MB max upload
 RATE_WINDOW_SEC = 3600           # 1 hour window
-UPLOAD_LIMIT_PER_HOUR = 15
+UPLOAD_LIMIT_PER_HOUR = 100
 REFACTOR_LIMIT_PER_HOUR = 5
 
 _rate_buckets: dict[str, list[float]] = defaultdict(list)
