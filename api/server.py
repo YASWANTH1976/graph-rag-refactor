@@ -38,6 +38,86 @@ REFACTOR_LIMIT_PER_HOUR = 5
 
 _rate_buckets: dict[str, list[float]] = defaultdict(list)
 
+# --- Built-in 1-Click Sample Python Repo ---
+SAMPLE_REPO_FILES: dict[str, str] = {
+    "pricing.py": '''def apply_discount(subtotal: float, tier: str, coupon_code: str = "") -> float:
+    """Apply membership tier and optional coupon discounts."""
+    if subtotal <= 0:
+        return 0.0
+
+    discount = 0.0
+    if tier == "gold":
+        if subtotal >= 200:
+            discount = 0.20
+        else:
+            discount = 0.15
+    elif tier == "silver":
+        if subtotal >= 200:
+            discount = 0.12
+        else:
+            discount = 0.08
+    elif tier == "bronze":
+        discount = 0.05
+    else:
+        discount = 0.0
+
+    total = subtotal * (1.0 - discount)
+
+    if coupon_code:
+        code = coupon_code.strip().upper()
+        if code == "WELCOME10":
+            total -= 10.0
+        elif code == "SAVE20" and subtotal >= 100:
+            total -= 20.0
+
+    return round(max(total, 0.0), 2)
+
+
+def calculate_tax(amount: float, region: str) -> float:
+    """Calculate regional sales tax."""
+    rates = {"US": 0.07, "EU": 0.20, "IN": 0.18}
+    rate = rates.get(region.upper(), 0.05)
+    return round(amount * rate, 2)
+''',
+    "checkout.py": '''from pricing import apply_discount, calculate_tax
+
+
+def process_order(items: list[float], tier: str, region: str, coupon_code: str = "") -> dict[str, float]:
+    """Compute final order breakdown using pricing helpers."""
+    subtotal = round(sum(items), 2)
+    discounted = apply_discount(subtotal, tier, coupon_code)
+    tax = calculate_tax(discounted, region)
+    return {
+        "subtotal": subtotal,
+        "discounted": discounted,
+        "tax": tax,
+        "final_total": round(discounted + tax, 2),
+    }
+''',
+    "test_checkout.py": '''from checkout import process_order
+from pricing import apply_discount
+
+
+def test_gold_tier_with_coupon():
+    result = process_order([120.0, 100.0], tier="gold", region="US", coupon_code="SAVE20")
+    assert result["subtotal"] == 220.0
+    assert result["discounted"] == 156.0
+    assert result["tax"] == 10.92
+    assert result["final_total"] == 166.92
+
+
+def test_silver_tier_welcome_coupon():
+    result = process_order([50.0, 50.0], tier="silver", region="IN", coupon_code="WELCOME10")
+    assert result["discounted"] == 82.0
+    assert result["tax"] == 14.76
+    assert result["final_total"] == 96.76
+
+
+def test_zero_subtotal_never_negative():
+    assert apply_discount(0.0, tier="gold", coupon_code="WELCOME10") == 0.0
+''',
+}
+
 
 def _get_client_ip(request: Request) -> str:
     forwarded = request.headers.get("x-forwarded-for")
@@ -58,6 +138,42 @@ def _enforce_rate_limit(request: Request, action: str, limit: int) -> None:
         )
     recent.append(now)
     _rate_buckets[key] = recent
+
+
+def _ingest_repo_directory(repo_root: Path) -> dict:
+    try:
+        parsed = parse_repository(repo_root)
+    except SyntaxError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Syntax error in {exc.filename or 'repository'} at line {exc.lineno}: {exc.msg}",
+        ) from exc
+    except UnicodeDecodeError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Encoding error while reading source files: {exc.reason}",
+        ) from exc
+
+    session_id = create_session(str(repo_root))
+
+    db = CodeGraphDB()
+    try:
+        db.clear_graph(session_id)
+        db.ingest_repo(parsed, session_id)
+    finally:
+        db.close()
+
+    return {
+        "session_id": session_id,
+        "repo_dir": str(repo_root),
+        "files_count": len(parsed.files),
+        "functions_count": len(parsed.functions),
+        "files": parsed.files,
+        "functions": [
+            {"name": fn.name, "file": fn.file, "lineno": fn.lineno, "calls": fn.calls}
+            for fn in parsed.functions
+        ],
+    }
 
 
 class RefactorRequest(BaseModel):
@@ -132,6 +248,17 @@ def root():
     }
 
 
+@app.post("/repo/load-sample")
+def load_sample_repo(request: Request):
+    _enforce_rate_limit(request, "upload", UPLOAD_LIMIT_PER_HOUR)
+
+    sample_dir = Path(tempfile.mkdtemp(prefix="sample_repo_"))
+    for filename, content in SAMPLE_REPO_FILES.items():
+        (sample_dir / filename).write_text(content, encoding="utf-8")
+
+    return _ingest_repo_directory(sample_dir)
+
+
 @app.post("/repo/upload")
 async def upload_repo(request: Request, file: UploadFile = File(...)):
     _enforce_rate_limit(request, "upload", UPLOAD_LIMIT_PER_HOUR)
@@ -157,39 +284,7 @@ async def upload_repo(request: Request, file: UploadFile = File(...)):
     subdirs = [p for p in src_root.iterdir() if p.is_dir() and not p.name.startswith(".")]
     repo_root = subdirs[0] if len(subdirs) == 1 and not list(src_root.glob("*.py")) else src_root
 
-    try:
-        parsed = parse_repository(repo_root)
-    except SyntaxError as exc:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Syntax error in {exc.filename or 'repository'} at line {exc.lineno}: {exc.msg}",
-        ) from exc
-    except UnicodeDecodeError as exc:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Encoding error while reading source files: {exc.reason}",
-        ) from exc
-
-    session_id = create_session(str(repo_root))
-
-    db = CodeGraphDB()
-    try:
-        db.clear_graph(session_id)
-        db.ingest_repo(parsed, session_id)
-    finally:
-        db.close()
-
-    return {
-        "session_id": session_id,
-        "repo_dir": str(repo_root),
-        "files_count": len(parsed.files),
-        "functions_count": len(parsed.functions),
-        "files": parsed.files,
-        "functions": [
-            {"name": fn.name, "file": fn.file, "lineno": fn.lineno, "calls": fn.calls}
-            for fn in parsed.functions
-        ],
-    }
+    return _ingest_repo_directory(repo_root)
 
 
 @app.get("/repo/graph")

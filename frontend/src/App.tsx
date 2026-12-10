@@ -1,6 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 const API_BASE = (import.meta.env.VITE_API_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+const GITHUB_REPO_URL = "https://github.com/YASWANTH1976/graph-rag-refactor";
+const GITHUB_ISSUES_URL = `${GITHUB_REPO_URL}/issues`;
 
 interface GraphNode {
   id: string;
@@ -44,6 +46,22 @@ interface ComplexityRow {
   delta: string;
 }
 
+function getNodeLabel(node: GraphNode): string {
+  return (
+    (node.props?.name as string) ||
+    (node.props?.path as string) ||
+    node.labels?.[0] ||
+    node.id
+  );
+}
+
+function getNodeCategory(node: GraphNode): "File" | "Function" | "Module" {
+  const first = node.labels?.[0] || "";
+  if (first === "File") return "File";
+  if (first === "Function") return "Function";
+  return "Module";
+}
+
 function buildComplexityRows(
   beforeMap: ComplexityMap = {},
   afterMap: ComplexityMap = {}
@@ -82,6 +100,342 @@ function buildComplexityRows(
     }
   }
   return rows;
+}
+
+function DependencyGraphView({
+  nodes,
+  edges,
+  nodeLabelMap,
+}: {
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+  nodeLabelMap: Map<string, string>;
+}) {
+  const [viewMode, setViewMode] = useState<"visual" | "list">("visual");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
+
+  const activeId = hoveredId || selectedId;
+
+  const layout = useMemo(() => {
+    const columns: Record<"File" | "Function" | "Module", GraphNode[]> = {
+      File: [],
+      Function: [],
+      Module: [],
+    };
+
+    nodes.forEach((n) => {
+      columns[getNodeCategory(n)].push(n);
+    });
+
+    (Object.keys(columns) as Array<"File" | "Function" | "Module">).forEach((k) => {
+      columns[k].sort((a, b) => getNodeLabel(a).localeCompare(getNodeLabel(b)));
+    });
+
+    const colX: Record<"File" | "Function" | "Module", number> = {
+      File: 140,
+      Function: 460,
+      Module: 780,
+    };
+
+    const rowGap = 54;
+    const topPad = 56;
+    const maxCount = Math.max(
+      columns.File.length,
+      columns.Function.length,
+      columns.Module.length,
+      1
+    );
+    const height = Math.max(260, topPad + maxCount * rowGap + 24);
+
+    const positions = new Map<string, { x: number; y: number; category: "File" | "Function" | "Module" }>();
+    (Object.keys(columns) as Array<"File" | "Function" | "Module">).forEach((cat) => {
+      const list = columns[cat];
+      const totalColHeight = list.length * rowGap;
+      const startY = topPad + Math.max(0, (maxCount * rowGap - totalColHeight) / 2);
+      list.forEach((n, idx) => {
+        positions.set(n.id, {
+          x: colX[cat],
+          y: startY + idx * rowGap,
+          category: cat,
+        });
+      });
+    });
+
+    return { positions, height, colX };
+  }, [nodes]);
+
+  const connectedNodeIds = useMemo(() => {
+    if (!activeId) return null;
+    const set = new Set<string>([activeId]);
+    edges.forEach((e) => {
+      if (e.source === activeId) set.add(e.target);
+      if (e.target === activeId) set.add(e.source);
+    });
+    return set;
+  }, [activeId, edges]);
+
+  const activeSummary = useMemo(() => {
+    if (!activeId) return null;
+    const incoming = edges.filter((e) => e.target === activeId).length;
+    const outgoing = edges.filter((e) => e.source === activeId).length;
+    return {
+      label: nodeLabelMap.get(activeId) || activeId,
+      incoming,
+      outgoing,
+    };
+  }, [activeId, edges, nodeLabelMap]);
+
+  if (nodes.length === 0) {
+    return (
+      <p style={{ color: "#64748b", margin: 0 }}>
+        Upload a repository or click <strong>Try 1-Click Sample Repo</strong> above to inspect its AST graph.
+      </p>
+    );
+  }
+
+  const categoryColors: Record<"File" | "Function" | "Module", { fill: string; stroke: string; text: string }> = {
+    File: { fill: "rgba(56, 189, 248, 0.14)", stroke: "#38bdf8", text: "#bae6fd" },
+    Function: { fill: "rgba(167, 139, 250, 0.16)", stroke: "#a78bfa", text: "#ede9fe" },
+    Module: { fill: "rgba(52, 211, 153, 0.14)", stroke: "#34d399", text: "#d1fae5" },
+  };
+
+  return (
+    <div>
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          flexWrap: "wrap",
+          gap: 10,
+          marginBottom: 12,
+        }}
+      >
+        <div style={{ display: "flex", gap: 14, fontSize: 12, color: "#cbd5e1", flexWrap: "wrap" }}>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <span style={{ width: 10, height: 10, borderRadius: 999, background: "#38bdf8", display: "inline-block" }} />
+            File
+          </span>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <span style={{ width: 10, height: 10, borderRadius: 999, background: "#a78bfa", display: "inline-block" }} />
+            Function
+          </span>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <span style={{ width: 10, height: 10, borderRadius: 999, background: "#34d399", display: "inline-block" }} />
+            Module
+          </span>
+          <span style={{ color: "#64748b" }}>· Click or hover a node to trace callers</span>
+        </div>
+
+        <div style={{ display: "flex", gap: 6 }}>
+          <button
+            type="button"
+            onClick={() => setViewMode("visual")}
+            style={{
+              background: viewMode === "visual" ? "#2563eb" : "#1e293b",
+              color: "#f8fafc",
+              border: "1px solid #334155",
+              borderRadius: 6,
+              padding: "5px 10px",
+              fontSize: 12,
+              fontWeight: 600,
+              cursor: "pointer",
+            }}
+          >
+            Visual Graph
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode("list")}
+            style={{
+              background: viewMode === "list" ? "#2563eb" : "#1e293b",
+              color: "#f8fafc",
+              border: "1px solid #334155",
+              borderRadius: 6,
+              padding: "5px 10px",
+              fontSize: 12,
+              fontWeight: 600,
+              cursor: "pointer",
+            }}
+          >
+            Edge List
+          </button>
+        </div>
+      </div>
+
+      {viewMode === "visual" ? (
+        <>
+          <div
+            style={{
+              maxHeight: 420,
+              overflow: "auto",
+              background: "#020617",
+              border: "1px solid #1e293b",
+              borderRadius: 10,
+            }}
+          >
+            <svg
+              width={920}
+              height={layout.height}
+              viewBox={`0 0 920 ${layout.height}`}
+              style={{ display: "block", minWidth: 920 }}
+              onClick={() => setSelectedId(null)}
+            >
+              <defs>
+                <marker
+                  id="arrow-default"
+                  viewBox="0 0 10 10"
+                  refX="9"
+                  refY="5"
+                  markerWidth="6"
+                  markerHeight="6"
+                  orient="auto-start-reverse"
+                >
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569" />
+                </marker>
+                <marker
+                  id="arrow-active"
+                  viewBox="0 0 10 10"
+                  refX="9"
+                  refY="5"
+                  markerWidth="6"
+                  markerHeight="6"
+                  orient="auto-start-reverse"
+                >
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8" />
+                </marker>
+              </defs>
+
+              <text x={layout.colX.File} y={26} textAnchor="middle" fill="#64748b" fontSize={12} fontWeight={700}>
+                FILES
+              </text>
+              <text x={layout.colX.Function} y={26} textAnchor="middle" fill="#64748b" fontSize={12} fontWeight={700}>
+                FUNCTIONS
+              </text>
+              <text x={layout.colX.Module} y={26} textAnchor="middle" fill="#64748b" fontSize={12} fontWeight={700}>
+                MODULES
+              </text>
+
+              {edges.map((e, idx) => {
+                const src = layout.positions.get(e.source);
+                const tgt = layout.positions.get(e.target);
+                if (!src || !tgt) return null;
+
+                const isHighlighted =
+                  activeId !== null && (e.source === activeId || e.target === activeId);
+                const isDimmed = activeId !== null && !isHighlighted;
+
+                let pathD = "";
+                if (src.x === tgt.x) {
+                  const curveOffset = src.x > 400 ? 90 : -90;
+                  const xEdge = src.x + (curveOffset > 0 ? 84 : -84);
+                  pathD = `M ${xEdge} ${src.y} C ${xEdge + curveOffset} ${src.y}, ${xEdge + curveOffset} ${tgt.y}, ${xEdge} ${tgt.y}`;
+                } else {
+                  const dir = tgt.x > src.x ? 1 : -1;
+                  const startX = src.x + dir * 84;
+                  const endX = tgt.x - dir * 84;
+                  const midX = (startX + endX) / 2;
+                  pathD = `M ${startX} ${src.y} C ${midX} ${src.y}, ${midX} ${tgt.y}, ${endX} ${tgt.y}`;
+                }
+
+                return (
+                  <path
+                    key={`${e.source}-${e.target}-${e.type}-${idx}`}
+                    d={pathD}
+                    fill="none"
+                    stroke={isHighlighted ? "#38bdf8" : "#334155"}
+                    strokeWidth={isHighlighted ? 2.2 : 1.3}
+                    strokeDasharray={e.type === "CALLS" ? "5 3" : undefined}
+                    opacity={isDimmed ? 0.14 : isHighlighted ? 1 : 0.75}
+                    markerEnd={isHighlighted ? "url(#arrow-active)" : "url(#arrow-default)"}
+                  />
+                );
+              })}
+
+              {nodes.map((n) => {
+                const pos = layout.positions.get(n.id);
+                if (!pos) return null;
+                const colors = categoryColors[pos.category];
+                const rawLabel = getNodeLabel(n);
+                const shortLabel = rawLabel.length > 20 ? `${rawLabel.slice(0, 18)}…` : rawLabel;
+                const isSelected = selectedId === n.id;
+                const isDimmed = connectedNodeIds !== null && !connectedNodeIds.has(n.id);
+
+                return (
+                  <g
+                    key={n.id}
+                    transform={`translate(${pos.x}, ${pos.y})`}
+                    style={{ cursor: "pointer", opacity: isDimmed ? 0.22 : 1 }}
+                    onMouseEnter={() => setHoveredId(n.id)}
+                    onMouseLeave={() => setHoveredId(null)}
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      setSelectedId((prev) => (prev === n.id ? null : n.id));
+                    }}
+                  >
+                    <title>{`${pos.category}: ${rawLabel}`}</title>
+                    <rect
+                      x={-84}
+                      y={-17}
+                      width={168}
+                      height={34}
+                      rx={8}
+                      fill={colors.fill}
+                      stroke={isSelected ? "#f8fafc" : colors.stroke}
+                      strokeWidth={isSelected ? 2.2 : 1.4}
+                    />
+                    <text
+                      x={0}
+                      y={4}
+                      textAnchor="middle"
+                      fill={colors.text}
+                      fontSize={12}
+                      fontFamily="monospace"
+                    >
+                      {shortLabel}
+                    </text>
+                  </g>
+                );
+              })}
+            </svg>
+          </div>
+
+          <div style={{ marginTop: 8, fontSize: 12, color: "#94a3b8", minHeight: 18 }}>
+            {activeSummary ? (
+              <span>
+                Inspecting <code style={{ color: "#7dd3fc" }}>{activeSummary.label}</code> ·{" "}
+                {activeSummary.incoming} incoming · {activeSummary.outgoing} outgoing
+                {selectedId ? " (click background to reset)" : ""}
+              </span>
+            ) : (
+              <span>Solid lines = DEFINES / IMPORTS · Dashed lines = CALLS</span>
+            )}
+          </div>
+        </>
+      ) : (
+        <div
+          style={{
+            maxHeight: 240,
+            overflowY: "auto",
+            background: "#0f172a",
+            border: "1px solid #1e293b",
+            borderRadius: 8,
+            padding: 12,
+            fontSize: 13,
+          }}
+        >
+          {edges.map((e, i) => (
+            <div key={i} style={{ padding: "3px 0" }}>
+              <code style={{ color: "#7dd3fc" }}>{nodeLabelMap.get(e.source) || e.source}</code>{" "}
+              <span style={{ color: "#94a3b8" }}>--[{e.type}]--&gt;</span>{" "}
+              <code style={{ color: "#c4b5fd" }}>{nodeLabelMap.get(e.target) || e.target}</code>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }
 
 function DiffViewer({ diffText }: { diffText: string }) {
@@ -286,6 +640,42 @@ export default function App() {
     }
   }
 
+  async function handleLoadSample() {
+    stopPolling();
+    setLoading(true);
+    setRefactorRes(null);
+    setActiveJobId(null);
+    setStatusMsg("Loading built-in sample Python repo into Neo4j (first wake on free tier takes ~30s)...");
+    try {
+      const res = await fetch(`${API_BASE}/repo/load-sample`, {
+        method: "POST",
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setStatusMsg(`Sample load failed: ${data.detail || "Unknown error"}`);
+        return;
+      }
+      setSessionId(data.session_id);
+      setUploadInfo(
+        `Sample Demo (${data.session_id}) · ${data.files_count} files · ${data.functions_count} functions indexed`
+      );
+      setFunctionsList(data.functions || []);
+      const preferred = (data.functions || []).find(
+        (f: { name: string }) => f.name === "apply_discount"
+      );
+      setTargetFn(preferred ? preferred.name : data.functions?.[0]?.name || "auto");
+      setGoal(
+        "Reduce cyclomatic complexity of apply_discount using cleaner lookup logic while keeping all checkout tests passing."
+      );
+      await refreshGraph(data.session_id);
+      setStatusMsg("Sample repo loaded. Inspect the dependency graph below or run the refactor.");
+    } catch (err) {
+      setStatusMsg(`Network error loading sample: ${String(err)}`);
+    } finally {
+      setLoading(false);
+    }
+  }
+
   async function pollJobStatus(jobId: string) {
     try {
       const res = await fetch(`${API_BASE}/refactor/jobs/${encodeURIComponent(jobId)}`);
@@ -317,7 +707,7 @@ export default function App() {
 
   async function handleRunRefactor() {
     if (!sessionId) {
-      setStatusMsg("Upload a repository first.");
+      setStatusMsg("Upload a repository or load the sample demo first.");
       return;
     }
     if (!goal.trim()) return;
@@ -374,15 +764,13 @@ export default function App() {
     }
   }
 
-  const nodeLabelMap = new Map<string, string>();
-  nodes.forEach((n) => {
-    const label =
-      (n.props?.name as string) ||
-      (n.props?.path as string) ||
-      n.labels?.[0] ||
-      n.id;
-    nodeLabelMap.set(n.id, label);
-  });
+  const nodeLabelMap = useMemo(() => {
+    const map = new Map<string, string>();
+    nodes.forEach((n) => {
+      map.set(n.id, getNodeLabel(n));
+    });
+    return map;
+  }, [nodes]);
 
   const complexityRows = refactorRes
     ? buildComplexityRows(refactorRes.complexity_before, refactorRes.complexity_after)
@@ -390,27 +778,72 @@ export default function App() {
 
   return (
     <div style={{ maxWidth: 1120, margin: "0 auto", padding: "32px 20px 64px" }}>
-      <header style={{ marginBottom: 28 }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 8 }}>
-          <span
+      <header
+        style={{
+          marginBottom: 28,
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "flex-start",
+          flexWrap: "wrap",
+          gap: 16,
+        }}
+      >
+        <div>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 8, flexWrap: "wrap" }}>
+            <span
+              style={{
+                background: "rgba(56, 189, 248, 0.15)",
+                color: "#38bdf8",
+                fontSize: 12,
+                fontWeight: 700,
+                padding: "4px 10px",
+                borderRadius: 999,
+              }}
+            >
+              GRAPH-RAG + MULTI-AGENT SYSTEM
+            </span>
+            <span style={{ fontSize: 12, color: "#64748b" }}>
+              No login required · Temporary workspaces only
+            </span>
+          </div>
+          <h1 style={{ margin: 0, fontSize: 28, color: "#f8fafc" }}>
+            Automated Software Refactoring Studio
+          </h1>
+          <p style={{ color: "#94a3b8", marginTop: 8, marginBottom: 0 }}>
+            Ingest a Python repository into Neo4j, scope changes by AST dependencies, verify with Pytest &amp; Radon, and approve diffs before export.
+          </p>
+        </div>
+
+        <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+          <a
+            href={GITHUB_REPO_URL}
+            target="_blank"
+            rel="noreferrer"
             style={{
-              background: "rgba(56, 189, 248, 0.15)",
-              color: "#38bdf8",
-              fontSize: 12,
-              fontWeight: 700,
-              padding: "4px 10px",
-              borderRadius: 999,
+              ...btnSecondary,
+              textDecoration: "none",
+              fontSize: 13,
+              padding: "8px 14px",
             }}
           >
-            GRAPH-RAG + MULTI-AGENT SYSTEM
-          </span>
+            GitHub
+          </a>
+          <a
+            href={GITHUB_ISSUES_URL}
+            target="_blank"
+            rel="noreferrer"
+            style={{
+              ...btnSecondary,
+              textDecoration: "none",
+              fontSize: 13,
+              padding: "8px 14px",
+              borderColor: "#38bdf8",
+              color: "#7dd3fc",
+            }}
+          >
+            Report Bug / Request Feature
+          </a>
         </div>
-        <h1 style={{ margin: 0, fontSize: 28, color: "#f8fafc" }}>
-          Automated Software Refactoring Studio
-        </h1>
-        <p style={{ color: "#94a3b8", marginTop: 8 }}>
-          Ingest a Python repository into Neo4j, scope changes by AST dependencies, verify with Pytest &amp; Radon, and approve diffs before export.
-        </p>
       </header>
 
       <section style={cardStyle}>
@@ -428,6 +861,19 @@ export default function App() {
             style={{ ...btnPrimary, opacity: !zipFile || loading ? 0.5 : 1 }}
           >
             Upload &amp; Build Graph
+          </button>
+          <span style={{ color: "#64748b", fontSize: 13 }}>or</span>
+          <button
+            onClick={handleLoadSample}
+            disabled={loading}
+            style={{
+              ...btnSecondary,
+              borderColor: "#22c55e",
+              color: "#86efac",
+              opacity: loading ? 0.5 : 1,
+            }}
+          >
+            Try 1-Click Sample Repo
           </button>
         </div>
         <p style={{ marginTop: 12, marginBottom: 0, fontSize: 14, color: "#38bdf8" }}>{uploadInfo}</p>
@@ -512,29 +958,7 @@ export default function App() {
             ({nodes.length} nodes · {edges.length} edges)
           </span>
         </h2>
-        {edges.length === 0 ? (
-          <p style={{ color: "#64748b", margin: 0 }}>Upload a repository to inspect its AST graph.</p>
-        ) : (
-          <div
-            style={{
-              maxHeight: 240,
-              overflowY: "auto",
-              background: "#0f172a",
-              border: "1px solid #1e293b",
-              borderRadius: 8,
-              padding: 12,
-              fontSize: 13,
-            }}
-          >
-            {edges.map((e, i) => (
-              <div key={i} style={{ padding: "3px 0" }}>
-                <code style={{ color: "#7dd3fc" }}>{nodeLabelMap.get(e.source) || e.source}</code>{" "}
-                <span style={{ color: "#94a3b8" }}>--[{e.type}]--&gt;</span>{" "}
-                <code style={{ color: "#c4b5fd" }}>{nodeLabelMap.get(e.target) || e.target}</code>
-              </div>
-            ))}
-          </div>
-        )}
+        <DependencyGraphView nodes={nodes} edges={edges} nodeLabelMap={nodeLabelMap} />
       </section>
 
       {refactorRes && (
